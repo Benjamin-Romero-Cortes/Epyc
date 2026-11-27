@@ -2,6 +2,7 @@ from datetime import date, datetime, timedelta
 from functools import wraps
 import json
 import logging
+import threading
 import re
 import unicodedata
 from urllib.parse import quote
@@ -831,7 +832,7 @@ def _avisar_aceptacion(request, servicio):
     enlace = request.build_absolute_uri(reverse("gestion_cotizacion", args=[servicio.id]))
     fecha = f" · {servicio.fecha_evento:%d/%m/%Y}" if servicio.fecha_evento else ""
     total = f"${servicio.total:,.0f}".replace(",", ".")
-    EmailMultiAlternatives(
+    aviso = EmailMultiAlternatives(
         f"Cotización {servicio.codigo} aceptada por {cliente.nombre} {cliente.apellido}".strip(),
         (
             f"{cliente.nombre} {cliente.apellido} aceptó la cotización {servicio.codigo} desde su cuenta.\n\n"
@@ -841,7 +842,23 @@ def _avisar_aceptacion(request, servicio):
         ),
         settings.DEFAULT_FROM_EMAIL,
         [destino],
-    ).send()
+    )
+    _enviar_en_segundo_plano(aviso, servicio.codigo)
+
+
+def _enviar_en_segundo_plano(mensaje, referencia):
+    """El cliente no espera al servidor de correo: con SMTP real, el aviso sale en un hilo aparte."""
+    if not settings.EMAIL_BACKEND.endswith("smtp.EmailBackend"):
+        mensaje.send()
+        return
+
+    def enviar():
+        try:
+            mensaje.send()
+        except Exception:
+            logger.exception("No se pudo avisar por correo sobre %s", referencia)
+
+    threading.Thread(target=enviar, daemon=True).start()
 
 
 @require_POST
@@ -4205,7 +4222,7 @@ def enviar_cotizacion_email(request, id):
             _enviar_correo_cotizacion(servicio)
         except Exception:
             logger.exception("No se pudo enviar la cotización %s por correo", servicio.codigo)
-            messages.error(request, "No se pudo enviar el correo. Revisa la configuración del correo o inténtalo nuevamente en unos minutos.")
+            messages.error(request, "No se pudo enviar el correo. Envía la cotización por WhatsApp o usa «Otro medio» para registrarla como enviada.")
         else:
             anterior = servicio.estado
             if servicio.estado == Servicio.Estado.COTIZACION:

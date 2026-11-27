@@ -295,6 +295,10 @@ EMAIL_PORT = 587
 
 EMAIL_USE_TLS = True
 
+# Segundos máximos de espera del servidor de correo. Sin este límite, si el puerto está
+# bloqueado la solicitud queda colgada hasta que el servidor la corta con un error 500.
+EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT", "8"))
+
 
 EMAIL_HOST_USER = os.environ.get(
     "EMAIL_HOST_USER",

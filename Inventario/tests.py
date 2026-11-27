@@ -2196,3 +2196,29 @@ class SugerenciasPorEventoTests(TestCase):
         })
         servicio = Servicio.objects.get(cliente=cliente)
         self.assertEqual(self.cantidades(servicio)["mes-003"], 6)
+
+
+class CorreoSinBloqueoTests(TestCase):
+    """Si el servidor de correo no responde, el sistema avisa y sigue funcionando."""
+
+    def test_el_correo_tiene_tiempo_maximo(self):
+        from django.conf import settings
+        self.assertTrue(0 < settings.EMAIL_TIMEOUT <= 10)
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.smtp.EmailBackend")
+    def test_el_aviso_con_smtp_no_hace_esperar_ni_rompe_la_solicitud(self):
+        from Inventario.views import _enviar_en_segundo_plano
+        terminado = threading.Event()
+        mensaje = mock.Mock()
+
+        def fallar():
+            terminado.set()
+            raise OSError("puerto bloqueado")
+
+        mensaje.send.side_effect = fallar
+        with self.assertLogs("Inventario.views", "ERROR"):
+            _enviar_en_segundo_plano(mensaje, "COT-1")
+            self.assertTrue(terminado.wait(5))
+            for hilo in threading.enumerate():
+                if hilo is not threading.current_thread() and hilo.daemon:
+                    hilo.join(2)
