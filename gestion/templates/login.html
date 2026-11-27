@@ -125,6 +125,8 @@
   .registro-grid > * { min-width: 0; }
   .registro-grid input { width: 100%; }
   .login-error { display: block; margin-bottom: 1rem; color: var(--color-accent); font-size: 0.85rem; font-weight: 600; }
+  .login-alerta { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 1rem; padding: 0.75rem 0.9rem; border: 1px solid var(--color-accent); border-left-width: 5px; border-radius: 8px; background: #fdecef; color: #9b0e26; font-size: 0.9rem; font-weight: 600; }
+  .login-alerta svg { width: 20px; height: 20px; flex: none; }
   /* Formularios altos (registro): el panel se desplaza en vez de cortar la parte superior. */
   .login-panel { overflow-y: auto; align-items: safe center; }
   .login-form-wrap { padding: var(--space-sm) 0; }
@@ -159,7 +161,10 @@
 
       <form id="form-login" method="post" action="{% url 'gestion_login' %}">
 {% csrf_token %}
-{% if error %}<p class="field-error" style="display:block;margin-bottom:1rem;">{{ error }}</p>{% endif %}
+{% if error %}<div class="login-alerta" role="alert">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.5h.01"/></svg>
+  <span>{{ error }}</span>
+</div>{% endif %}
 <div class="form-field"><label>Correo</label><input type="email" id="login-correo" name="email" value="{{ email|default:'' }}" required autocomplete="username"></div>
 <div class="form-field"><label>Contraseña</label><div class="password-field"><input type="password" id="login-clave" name="password" required autocomplete="current-password"><button type="button" class="toggle-password" id="toggle-password" aria-label="Mostrar contraseña">👁</button></div></div>
 <label class="login-remember"><input type="checkbox" name="recordarme"> Recordarme en este equipo</label>
