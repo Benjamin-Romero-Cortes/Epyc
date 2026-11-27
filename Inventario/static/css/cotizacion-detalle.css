@@ -127,3 +127,15 @@ a.flujo__enlace { text-decoration: underline; }
 /* Historial de la cotización */
 .historial-card .timeline li.is-cancelado strong { color: var(--color-accent-dark); }
 .admin-notice.is-warning { color: #8E6420; background-color: #F5EBDA; }
+
+
+/* Aviso de stock insuficiente y cambio de producto */
+.aviso-stock { margin-bottom: 1rem; }
+.aviso-stock ul { margin: 0.4rem 0 0.4rem 1.1rem; list-style: disc; }
+.stock-real { margin-top: 0.25rem; }
+.cambiar-prod { margin-top: 0.35rem; }
+.cambiar-prod summary { cursor: pointer; color: var(--color-accent); font-weight: 600; font-size: 0.8rem; }
+.cambiar-prod form { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem; }
+.cambiar-prod select { max-width: 260px; font-size: 0.8rem; padding: 0.3rem; }
+.card-head { flex-wrap: wrap; gap: 0.6rem; }
+.card-head-actions { flex-wrap: wrap; }

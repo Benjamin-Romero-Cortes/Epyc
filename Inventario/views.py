@@ -67,6 +67,7 @@ from Inventario.models import (
     Rol,
     Usuario,
 )
+from Inventario.sugerencias import agregar_sugeridos
 from Inventario.operaciones import (
     ESTADOS_CANCELABLES,
     OperacionInvalida,
@@ -155,6 +156,7 @@ def catalogo(request):
 TIPOS_EVENTO = [
     "Matrimonio",
     "Cumpleaños",
+    "Desayuno",
     "Evento empresarial",
     "Cena / Banquete",
     "Evento familiar",
@@ -399,8 +401,21 @@ def _registrar_solicitud(negocio, datos, articulo_consultado=None):
             observaciones="\n".join(notas),
         )
         servicio.categorias_solicitadas.set(datos["categorias"])
+        _sugerir_productos(servicio)
 
     return servicio
+
+
+def _sugerir_productos(servicio, usuario=None):
+    """Agrega los productos propios del tipo de evento, recalcula el total y deja constancia."""
+    nuevos = agregar_sugeridos(servicio)
+    if nuevos:
+        _recalcular_totales(servicio)
+        registrar_historial(
+            servicio, "Productos sugeridos agregados", usuario, servicio.estado,
+            f"{len(nuevos)} productos para {servicio.tipo_servicio.lower()} de {servicio.cantidad_personas} personas.",
+        )
+    return nuevos
 
 
 def cotizador(request):
@@ -2113,6 +2128,9 @@ def gestion_cotizaciones(request):
                 )
                 servicio.save()
 
+            if not articulo_id:
+                _sugerir_productos(servicio, request.usuario_panel)
+
         return redirect(
             "gestion_cotizacion",
             id=servicio.id,
@@ -2189,6 +2207,7 @@ def gestion_cotizaciones(request):
         request,
         "cotizaciones.html",
         {
+            "tipos_evento": TIPOS_EVENTO,
             "cotizaciones": cotizaciones,
             "clientes": clientes,
             "articulos": articulos,
@@ -2403,87 +2422,101 @@ def _agregar_articulos(request, servicio):
 
 
 def _cargar_sugeridos(request, servicio):
-    """Agrega los sugeridos sin ejecutar una consulta por cada regla."""
-    preset = PREDETERMINADOS_EVENTO.get(servicio.tipo_servicio, {})
-
-    if servicio.categorias_por_definir:
-        claves = list(preset.keys())
-    else:
-        claves = list(
-            servicio.categorias_solicitadas.values_list("nombre", flat=True)
-        )
-
-    invitados = servicio.cantidad_personas or 0
-
-    reglas = []
-    for clave in claves:
-        reglas.extend(preset.get(clave, []))
-
-    if not reglas:
-        messages.error(
-            request,
-            "No hay artículos sugeridos nuevos para este tipo de evento y categorías.",
-        )
-        return
-
-    codigos = {regla["codigo"] for regla in reglas}
-
-    existentes = set(
-        DetalleServicio.objects
-        .filter(servicio=servicio, articulo__codigo__in=codigos)
-        .values_list("articulo__codigo", flat=True)
-    )
-
-    articulos = {
-        articulo.codigo: articulo
-        for articulo in Articulo.objects.filter(
-            negocio=servicio.negocio,
-            codigo__in=codigos,
-            activo=True,
-        )
-    }
-
-    nuevos = []
-    usados = set(existentes)
-
-    for regla in reglas:
-        codigo = regla["codigo"]
-
-        if codigo in usados:
-            continue
-
-        articulo = articulos.get(codigo)
-        cantidad = calcular_cantidad_predeterminada(regla, invitados)
-
-        if articulo is None or cantidad <= 0:
-            continue
-
-        nuevos.append(
-            DetalleServicio(
-                servicio=servicio,
-                articulo=articulo,
-                cantidad=cantidad,
-                precio_unitario=articulo.precio_arriendo,
-                subtotal=articulo.precio_arriendo * cantidad,
-            )
-        )
-        usados.add(codigo)
+    """Agrega los productos sugeridos del evento que la cotización todavía no tenga."""
+    with transaction.atomic():
+        nuevos = _sugerir_productos(servicio, request.usuario_panel)
 
     if not nuevos:
         messages.error(
             request,
-            "No hay artículos sugeridos nuevos para este tipo de evento y categorías.",
+            "No hay productos sugeridos nuevos para este tipo de evento. "
+            "Revisa que tenga tipo de evento y cantidad de invitados.",
         )
         return
 
-    with transaction.atomic():
-        DetalleServicio.objects.bulk_create(nuevos)
-        _recalcular_totales(servicio)
-
     messages.success(
         request,
-        f"Se agregaron {len(nuevos)} artículos sugeridos. Revisa y ajusta las cantidades.",
+        f"Se agregaron {len(nuevos)} productos sugeridos. Revisa y ajusta las cantidades.",
     )
+
+
+def _cambiar_articulo(request, servicio):
+    """Reemplaza un producto de la cotización por otro de la misma categoría, conservando la cantidad."""
+    detalle_id = request.POST.get("detalle_id", "")
+    nuevo_id = request.POST.get("nuevo_articulo_id", "")
+    if not detalle_id.isdigit() or not nuevo_id.isdigit():
+        messages.error(request, "Elige el producto de reemplazo.")
+        return
+
+    with transaction.atomic():
+        detalle = (
+            DetalleServicio.objects.select_for_update()
+            .filter(servicio=servicio, id=detalle_id).first()
+        )
+        if detalle is None:
+            messages.error(request, "Ese producto ya no está en la cotización.")
+            return
+        anterior = detalle.articulo
+        nuevo = Articulo.objects.filter(
+            id=nuevo_id, negocio=servicio.negocio, activo=True, categoria=anterior.categoria,
+        ).exclude(id=anterior.id).first()
+        if nuevo is None:
+            messages.error(request, "El producto elegido no es un reemplazo válido.")
+            return
+
+        cantidad = detalle.cantidad
+        existente = (
+            DetalleServicio.objects.select_for_update()
+            .filter(servicio=servicio, articulo=nuevo).first()
+        )
+        total = cantidad + (existente.cantidad if existente else 0)
+        inicio, fin = periodo_servicio(servicio)
+        if inicio and servicio.estado in ESTADOS_QUE_BLOQUEAN:
+            disponibilidad = calcular_disponibilidad(nuevo, inicio, fin, excluir_servicio=servicio, solicitado=total)
+            if disponibilidad["faltante"]:
+                messages.error(request, _mensaje_faltantes([disponibilidad]))
+                return
+
+        destino = existente or detalle
+        destino.articulo = nuevo
+        destino.cantidad = total
+        destino.precio_unitario = nuevo.precio_arriendo
+        destino.subtotal = nuevo.precio_arriendo * total
+        destino.save()
+        if existente:
+            detalle.delete()
+        _recalcular_totales(servicio)
+        registrar_historial(
+            servicio, "Producto cambiado", request.usuario_panel, servicio.estado,
+            f"{cantidad} × {anterior.nombre} → {nuevo.nombre}.",
+        )
+
+    messages.success(request, f"{anterior.nombre} se cambió por {nuevo.nombre}.")
+
+
+def _agregar_reemplazos(servicio, detalles):
+    """A cada producto sin stock suficiente le anota las alternativas de su categoría, con lo disponible."""
+    inicio, fin = periodo_servicio(servicio)
+    for detalle in detalles:
+        detalle.reemplazos = []
+        disponibilidad = detalle.disponibilidad
+        if not disponibilidad or not disponibilidad["faltante"] or not inicio:
+            continue
+        en_cotizacion = {d.articulo_id: d.cantidad for d in detalles}
+        candidatos = list(Articulo.objects.filter(
+            negocio=servicio.negocio, activo=True, categoria_id=detalle.articulo.categoria_id,
+        ).exclude(id=detalle.articulo_id).order_by("nombre"))
+        # Dentro de la categoría se prefieren los del mismo tipo (una mesa por otra mesa, no por una silla).
+        tipo = detalle.articulo.codigo.split("-")[0] + "-"
+        mismo_tipo = [a for a in candidatos if a.codigo.startswith(tipo)]
+        for articulo in mismo_tipo or candidatos:
+            disponible = calcular_disponibilidad(articulo, inicio, fin, excluir_servicio=servicio)["disponible"]
+            if disponible <= 0:
+                continue
+            articulo.disponible_fecha = disponible
+            articulo.alcanza = disponible >= detalle.cantidad + en_cotizacion.get(articulo.id, 0)
+            detalle.reemplazos.append(articulo)
+        detalle.reemplazos.sort(key=lambda a: (not a.alcanza, -a.disponible_fecha))
 
 
 # Estados que se pueden elegir a mano. Preparación, despacho y devolución solo avanzan
@@ -2553,7 +2586,7 @@ def gestion_cotizacion(request, id):
     if request.method == "POST":
         accion = request.POST.get("accion")
 
-        if accion in ("agregar_articulo", "agregar_articulos", "quitar_articulo", "cargar_sugeridos") and servicio.estado not in ESTADOS_EDITABLES:
+        if accion in ("agregar_articulo", "agregar_articulos", "quitar_articulo", "cargar_sugeridos", "cambiar_articulo") and servicio.estado not in ESTADOS_EDITABLES:
             messages.error(
                 request,
                 f"La reserva está {servicio.get_estado_display().lower()}: sus artículos ya no se pueden modificar.",
@@ -2571,6 +2604,8 @@ def gestion_cotizacion(request, id):
             messages.success(request, "Artículo quitado de la cotización.")
         elif accion == "cargar_sugeridos":
             _cargar_sugeridos(request, servicio)
+        elif accion == "cambiar_articulo":
+            _cambiar_articulo(request, servicio)
         elif accion == "confirmar":
             _cambiar_estado(request, servicio, Servicio.Estado.CONFIRMADO)
         elif accion == "marcar_enviada":
@@ -2610,7 +2645,7 @@ def gestion_cotizacion(request, id):
             _cambiar_estado(request, servicio, request.POST.get("estado", "").strip())
 
         # Si cambian los productos, lo que el cliente aceptó ya no es la misma cotización.
-        if accion in ("agregar_articulo", "agregar_articulos", "quitar_articulo", "cargar_sugeridos") and servicio.aceptada_cliente:
+        if accion in ("agregar_articulo", "agregar_articulos", "quitar_articulo", "cargar_sugeridos", "cambiar_articulo") and servicio.aceptada_cliente:
             servicio.aceptada_cliente = None
             servicio.save(update_fields=["aceptada_cliente", "fecha_actualizacion"])
             messages.warning(request, "Cambiaste los productos: el cliente deberá aceptar nuevamente la cotización. Reenvíasela.")
@@ -2628,6 +2663,9 @@ def gestion_cotizacion(request, id):
     por_articulo = {r["articulo_id"]: r for r in disponibilidad_servicio(servicio)}
     for detalle in detalles:
         detalle.disponibilidad = por_articulo.get(detalle.articulo_id)
+
+    if servicio.estado in ESTADOS_EDITABLES:
+        _agregar_reemplazos(servicio, detalles)
 
     categorias = [etiqueta_categoria(c) for c in servicio.categorias_solicitadas.all()]
     hay_faltantes = any(r["faltante"] for r in por_articulo.values())
@@ -2652,6 +2690,7 @@ def gestion_cotizacion(request, id):
                 and servicio.fecha_evento is not None
             ),
             "hay_faltantes": hay_faltantes,
+            "faltantes": [d for d in detalles if d.disponibilidad and d.disponibilidad["faltante"]],
             "envio": servicio.historial.filter(accion__startswith="Cotización enviada").select_related("usuario").first(),
             "envio_preferido": _medio_envio_preferido(servicio, detalles),
             "motivos_rechazo": MOTIVOS_RECHAZO,
@@ -4363,291 +4402,3 @@ Entre Platos y Copas
     )
 
     msg.send()
-
-
-import math
-
-
-PREDETERMINADOS_EVENTO = {
-
-    "Matrimonio": {
-
-        "vajilla": [
-            {
-                "codigo": "vaj-003",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-
-        "cristaleria": [
-            {
-                "codigo": "cris-001",
-                "regla": "por_persona",
-                "factor": 1.05,
-            },
-            {
-                "codigo": "cris-003",
-                "regla": "por_persona",
-                "factor": 1.05,
-            },
-        ],
-
-        "cubiertos": [
-            {
-                "codigo": "cub-001",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-
-        "mesas-sillas": [
-            {
-                "codigo": "sil-001",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-            {
-                "codigo": "mes-001",
-                "regla": "por_capacidad",
-                "capacidad": 10,
-            },
-        ],
-
-        "manteleria": [
-            {
-                "codigo": "man-001",
-                "regla": "por_capacidad",
-                "capacidad": 10,
-            },
-            {
-                "codigo": "man-004",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-    },
-
-
-    "Cumpleaños": {
-
-        "vajilla": [
-            {
-                "codigo": "vaj-001",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-
-        "cubiertos": [
-            {
-                "codigo": "cub-001",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-
-        "mesas-sillas": [
-            {
-                "codigo": "sil-001",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-            {
-                "codigo": "mes-001",
-                "regla": "por_capacidad",
-                "capacidad": 10,
-            },
-        ],
-
-        "cristaleria": [
-            {
-                "codigo": "cris-004",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-    },
-
-
-    "Evento empresarial": {
-
-        "vajilla": [
-            {
-                "codigo": "vaj-004",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-
-        "cubiertos": [
-            {
-                "codigo": "cub-001",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-
-        "cristaleria": [
-            {
-                "codigo": "cris-004",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-
-        "mesas-sillas": [
-            {
-                "codigo": "mes-002",
-                "regla": "por_capacidad",
-                "capacidad": 10,
-            },
-        ],
-
-        "equipamiento": [
-            {
-                "codigo": "equ-003",
-                "regla": "fijo",
-                "cantidad": 1,
-            },
-        ],
-    },
-
-
-    "Cena / Banquete": {
-
-        "vajilla": [
-            {
-                "codigo": "vaj-003",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-
-        "cubiertos": [
-            {
-                "codigo": "cub-001",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-
-        "cristaleria": [
-            {
-                "codigo": "cris-001",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-            {
-                "codigo": "cris-002",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-
-        "mesas-sillas": [
-            {
-                "codigo": "mes-002",
-                "regla": "por_capacidad",
-                "capacidad": 10,
-            },
-        ],
-
-        "manteleria": [
-            {
-                "codigo": "man-002",
-                "regla": "por_capacidad",
-                "capacidad": 10,
-            },
-            {
-                "codigo": "man-004",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-    },
-
-
-    "Evento familiar": {
-
-        "vajilla": [
-            {
-                "codigo": "vaj-001",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-
-        "cubiertos": [
-            {
-                "codigo": "cub-001",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-
-        "mesas-sillas": [
-            {
-                "codigo": "sil-001",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-            {
-                "codigo": "mes-001",
-                "regla": "por_capacidad",
-                "capacidad": 10,
-            },
-        ],
-    },
-
-
-    "Celebración": {
-
-        "cristaleria": [
-            {
-                "codigo": "cris-003",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-            {
-                "codigo": "cris-004",
-                "regla": "por_persona",
-                "factor": 1,
-            },
-        ],
-
-        "equipamiento": [
-            {
-                "codigo": "equ-002",
-                "regla": "fijo",
-                "cantidad": 1,
-            },
-        ],
-    },
-
-
-    "Otro": {},
-}
-
-def calcular_cantidad_predeterminada(regla, invitados):
-
-    if regla["regla"] == "por_persona":
-        return math.ceil(
-            invitados
-            * regla.get("factor", 1)
-        )
-
-    if regla["regla"] == "por_capacidad":
-        return math.ceil(
-            invitados
-            / regla.get("capacidad", 1)
-        )
-
-    if regla["regla"] == "fijo":
-        return regla.get(
-            "cantidad",
-            1
-        )
-
-    return 0
-

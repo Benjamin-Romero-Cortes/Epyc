@@ -8,7 +8,7 @@
 <link rel="icon" href="{% static 'images/logo.jpg' %}">
 <link rel="stylesheet" href="{% static 'css/admin.css' %}?v=cotizacion-4">
 <link rel="stylesheet" href="{% static 'css/operaciones.css' %}?v=11">
-<link rel="stylesheet" href="{% static 'css/cotizacion-detalle.css' %}?v=9">
+<link rel="stylesheet" href="{% static 'css/cotizacion-detalle.css' %}?v=10">
 </head>
 <body>
 
@@ -128,10 +128,25 @@
       <h2 style="font-size:1rem;">Para el {{ servicio.fecha_evento|date:"d/m/Y"|default:"evento (sin fecha)" }}</h2>
     </div>
     <div class="card-head-actions">
-      {% if articulos_editables %}<button type="button" class="btn btn-primary btn-sm" id="btn-agregar-articulo">+ Agregar productos</button>
+      {% if articulos_editables %}
+      <form method="post" action="{% url 'gestion_cotizacion' servicio.id %}" class="no-print" data-un-envio>
+        {% csrf_token %}<input type="hidden" name="accion" value="cargar_sugeridos">
+        <button type="submit" class="btn btn-outline btn-sm">Agregar sugeridos del evento</button>
+      </form>
+      <button type="button" class="btn btn-primary btn-sm" id="btn-agregar-articulo">+ Agregar productos</button>
       {% else %}<span class="cell-muted" style="font-size:0.8rem;">{% if servicio.estado == "Cancelado" %}Solicitud cancelada: los productos ya no se pueden modificar.{% else %}Productos bloqueados: la reserva está en estado {{ servicio.get_estado_display }}.{% endif %}</span>{% endif %}
     </div>
   </div>
+
+  {% if faltantes and servicio.estado != "Cancelado" %}
+  <div class="admin-notice is-warning aviso-stock no-print" role="alert">
+    <strong>⚠ No hay stock suficiente para cubrir el evento</strong>
+    <ul>
+      {% for d in faltantes %}<li>{{ d.articulo.nombre }}: se necesitan {{ d.cantidad }} y hay {{ d.disponibilidad.disponible }} disponibles.</li>{% endfor %}
+    </ul>
+    {% if articulos_editables %}<span>Puedes cambiar cada producto en la tabla, o ajustar la cantidad.</span>{% endif %}
+  </div>
+  {% endif %}
 
   <div class="table-wrap">
   <table class="data-table">
@@ -155,6 +170,21 @@
         <td>
           {% if d.disponibilidad.disponible is None %}<span class="badge badge--neutral">Sin fecha</span>
           {% elif d.disponibilidad.faltante %}<span class="badge badge--danger">Faltan {{ d.disponibilidad.faltante }}</span>
+          <div class="cell-muted stock-real">Hay {{ d.disponibilidad.disponible }} disponibles</div>
+          {% if articulos_editables %}
+          <details class="cambiar-prod no-print">
+            <summary>Cambiar producto</summary>
+            {% if d.reemplazos %}
+            <form method="post" action="{% url 'gestion_cotizacion' servicio.id %}" data-un-envio>
+              {% csrf_token %}<input type="hidden" name="accion" value="cambiar_articulo"><input type="hidden" name="detalle_id" value="{{ d.id }}">
+              <select name="nuevo_articulo_id" required aria-label="Reemplazo para {{ d.articulo.nombre }}">
+                {% for a in d.reemplazos %}<option value="{{ a.id }}">{{ a.nombre }} — {{ a.disponible_fecha }} disponibles{% if not a.alcanza %} (no alcanza){% endif %}</option>{% endfor %}
+              </select>
+              <button type="submit" class="btn btn-primary btn-sm">Cambiar</button>
+            </form>
+            {% else %}<p class="cell-muted">No hay otro producto de esta categoría con stock para la fecha.</p>{% endif %}
+          </details>
+          {% endif %}
           {% else %}<span class="badge badge--success">Disponible</span>{% endif %}
         </td>
         <td class="cell-num">${{ d.precio_unitario|floatformat:"0g" }}</td>

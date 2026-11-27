@@ -149,7 +149,7 @@
 {% csrf_token %}<input type="hidden" name="accion" value="crear">
 <div class="form-grid" style="margin-top:1rem;">
   <div class="form-field full"><label>Cliente</label><select name="cliente_id" required>{% for cliente in clientes %}<option value="{{ cliente.id }}">{{ cliente.nombre }} {{ cliente.apellido }} — {{ cliente.rut }}</option>{% endfor %}</select></div>
-  <div class="form-field"><label>Tipo de servicio</label><input type="text" name="tipo_servicio"></div>
+  <div class="form-field"><label>Tipo de evento</label><select name="tipo_servicio">{% for tipo in tipos_evento %}<option value="{{ tipo }}">{{ tipo }}</option>{% endfor %}</select><span class="cell-muted" style="font-size:0.74rem;">Con la cantidad de personas, agrega solo los productos del evento.</span></div>
   <div class="form-field"><label>Fecha evento</label><input type="date" name="fecha_evento" required></div>
   <div class="form-field"><label>Fecha inicio</label><input type="date" name="fecha_inicio"></div>
   <div class="form-field"><label>Fecha término</label><input type="date" name="fecha_termino"></div>

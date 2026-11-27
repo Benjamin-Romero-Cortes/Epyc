@@ -138,8 +138,8 @@ class CotizadorPublicoTests(TestCase):
         self.assertEqual(servicio.medio_contacto, "WhatsApp")
         self.assertEqual(servicio.comentarios, "Matrimonio al aire libre.")
         self.assertEqual(set(servicio.categorias_solicitadas.all()), {self.vajilla, self.cristaleria})
-        # Solo se guarda lo que pidió el cliente: sin artículos ni cantidades inventadas.
-        self.assertFalse(DetalleServicio.objects.exists())
+        # Se agregan los productos propios del evento, solo de las categorías pedidas.
+        self.assertEqual(list(DetalleServicio.objects.values_list("articulo__codigo", "cantidad")), [("vaj-001", 80)])
 
     def test_respuesta_no_expone_codigo(self):
         respuesta = self.enviar()
@@ -231,6 +231,9 @@ class AdministracionTests(TestCase):
             "nombre": "Pedro Soto", "rut": RUT_VALIDO, "correo": "pedro@ejemplo.cl",
             "medioContacto": "Correo", "comentarios": "Necesito platos negros.",
         }, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        # Estas pruebas parten de una cotización sin productos (los sugeridos se prueban aparte).
+        DetalleServicio.objects.all().delete()
+        Servicio.objects.update(subtotal=0, total=0)
         self.servicio = Servicio.objects.get()
 
     def iniciar_sesion(self, usuario=None):
@@ -963,6 +966,8 @@ class FlujoCompletoTests(TestCase):
             "tipoEvento": "Matrimonio", "fecha": EN_10_DIAS.isoformat(), "invitados": "80", "comuna": "Maipú",
             "despacho": "Sí", "categorias": [str(vajilla.id)], "nombre": "Ana Pérez", "rut": RUT_VALIDO,
         }, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        DetalleServicio.objects.all().delete()  # el caso arma la cotización a mano
+        HistorialServicio.objects.all().delete()
         servicio = Servicio.objects.get()
         sesion = self.client.session
         sesion["usuario_id"] = admin.id
@@ -2088,3 +2093,106 @@ class TelefonosGuardadosTests(TestCase):
         self.assertEqual(guardados["333333333"], "+56 9 4827 1935")
         self.assertEqual(guardados["444444444"], "22 345 6789")
         self.assertEqual(guardados["555555555"], "")
+
+
+class SugerenciasPorEventoTests(TestCase):
+    """Productos que se agregan solos según el tipo de evento y los invitados."""
+
+    def setUp(self):
+        self.negocio = Negocio.objects.create(nombre="Entre Platos y Copas")
+        self.categorias = {n: Categoria.objects.create(negocio=self.negocio, nombre=n)
+                           for n in ("vajilla", "cristaleria", "cubiertos", "manteleria", "mesas-sillas", "equipamiento")}
+        productos = {
+            "vaj-005": "vajilla", "vaj-002": "vajilla", "cub-004": "cubiertos", "cris-005": "cristaleria",
+            "cris-006": "cristaleria", "man-004": "manteleria", "mes-003": "mesas-sillas", "man-002": "manteleria",
+            "sil-001": "mesas-sillas", "equ-005": "equipamiento", "sil-002": "mesas-sillas",
+        }
+        self.art = {
+            codigo: Articulo.objects.create(
+                negocio=self.negocio, categoria=self.categorias[cat], codigo=codigo, nombre=codigo,
+                precio_arriendo=100, stock_total=300, stock_trabajable=300,
+            )
+            for codigo, cat in productos.items()
+        }
+
+    def solicitar(self, invitados=20, categorias=None):
+        datos = {
+            "tipoEvento": "Desayuno", "fecha": EN_10_DIAS.isoformat(), "invitados": str(invitados),
+            "comuna": "Maipú", "despacho": "Sí", "nombre": "Ana Pérez", "rut": RUT_VALIDO,
+            "categorias": categorias or ["por-definir"],
+        }
+        self.client.post(reverse("cotizador"), datos)
+        return Servicio.objects.latest("id")
+
+    def cantidades(self, servicio):
+        return {d.articulo.codigo: d.cantidad for d in servicio.detalles.select_related("articulo")}
+
+    def iniciar_admin(self):
+        admin = Usuario.objects.create(
+            negocio=self.negocio, rol=Rol.objects.create(nombre="Administrador"), nombre="A", apellido="A",
+            email="a@ejemplo.cl", password="x",
+        )
+        sesion = self.client.session
+        sesion["usuario_id"] = admin.id
+        sesion.save()
+
+    def test_desayuno_para_20_agrega_20_tazas_20_platos_y_4_mesas(self):
+        servicio = self.solicitar(20)
+        cantidades = self.cantidades(servicio)
+        self.assertEqual(cantidades["vaj-005"], 20)
+        self.assertEqual(cantidades["vaj-002"], 20)
+        self.assertEqual(cantidades["mes-003"], 4)
+        self.assertEqual(cantidades["equ-005"], 1)
+        servicio.refresh_from_db()
+        self.assertEqual(servicio.total, sum(d.subtotal for d in servicio.detalles.all()))
+        self.assertTrue(servicio.historial.filter(accion="Productos sugeridos agregados").exists())
+
+    def test_respeta_las_categorias_elegidas(self):
+        servicio = self.solicitar(20, [str(self.categorias["vajilla"].id)])
+        self.assertEqual(set(self.cantidades(servicio)), {"vaj-005", "vaj-002"})
+
+    def test_agrega_aunque_falte_stock_y_lo_avisa(self):
+        self.art["vaj-005"].stock_total = self.art["vaj-005"].stock_trabajable = 12
+        self.art["vaj-005"].save()
+        servicio = self.solicitar(20)
+        self.assertEqual(self.cantidades(servicio)["vaj-005"], 20)
+        self.iniciar_admin()
+        respuesta = self.client.get(reverse("gestion_cotizacion", args=[servicio.id]))
+        self.assertContains(respuesta, "No hay stock suficiente para cubrir el evento")
+        self.assertContains(respuesta, "se necesitan 20 y hay 12 disponibles")
+        self.assertContains(respuesta, "Cambiar producto")
+        with self.assertRaises(StockInsuficiente):
+            confirmar_servicio(servicio.id)
+
+    def test_cambiar_producto_conserva_la_cantidad(self):
+        self.art["sil-001"].stock_total = self.art["sil-001"].stock_trabajable = 5
+        self.art["sil-001"].save()
+        servicio = self.solicitar(20)
+        self.iniciar_admin()
+        detalle = servicio.detalles.get(articulo=self.art["sil-001"])
+        self.client.post(reverse("gestion_cotizacion", args=[servicio.id]), {
+            "accion": "cambiar_articulo", "detalle_id": detalle.id, "nuevo_articulo_id": self.art["sil-002"].id,
+        })
+        cantidades = self.cantidades(servicio)
+        self.assertNotIn("sil-001", cantidades)
+        self.assertEqual(cantidades["sil-002"], 20)
+        self.assertTrue(servicio.historial.filter(accion="Producto cambiado").exists())
+
+    def test_no_permite_reemplazo_de_otra_categoria(self):
+        servicio = self.solicitar(20)
+        self.iniciar_admin()
+        detalle = servicio.detalles.get(articulo=self.art["sil-001"])
+        self.client.post(reverse("gestion_cotizacion", args=[servicio.id]), {
+            "accion": "cambiar_articulo", "detalle_id": detalle.id, "nuevo_articulo_id": self.art["vaj-002"].id,
+        })
+        self.assertEqual(self.cantidades(servicio)["sil-001"], 20)
+
+    def test_cotizacion_creada_en_el_panel_tambien_sugiere(self):
+        self.iniciar_admin()
+        cliente = Cliente.objects.create(negocio=self.negocio, nombre="Ana", rut="123456785")
+        self.client.post(reverse("gestion_cotizaciones"), {
+            "accion": "crear", "cliente_id": cliente.id, "tipo_servicio": "Desayuno",
+            "fecha_evento": EN_10_DIAS.isoformat(), "cantidad_personas": "30",
+        })
+        servicio = Servicio.objects.get(cliente=cliente)
+        self.assertEqual(self.cantidades(servicio)["mes-003"], 6)
