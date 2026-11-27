@@ -73,6 +73,10 @@
       <div class="admin-notice is-{% if mensaje.tags == 'error' %}danger{% elif mensaje.tags == 'warning' %}warning{% else %}success{% endif %}" role="status">{{ mensaje }}</div>
       {% endfor %}
 
+      {% if cambios_pedidos %}
+      <div class="admin-notice is-warning" role="status"><strong>✎ El cliente pidió cambios</strong> el {{ cambios_pedidos.fecha|date:"d/m/Y" }} a las {{ cambios_pedidos.fecha|date:"H:i" }}:<br>{{ cambios_pedidos.observacion|cut:"Pedido del cliente: " }}<br><span>Ajusta los productos o las cantidades y vuelve a enviar la cotización.</span></div>
+      {% endif %}
+
       {% if aceptada %}
       <div class="admin-notice is-success"><strong>✓ El cliente aceptó esta cotización</strong> desde su cuenta el {{ aceptada|date:"d/m/Y" }} a las {{ aceptada|date:"H:i" }}. Revisa el stock y el abono, y confirma la reserva.</div>
       {% endif %}

@@ -4,7 +4,7 @@
 {% block title %}Solicitud {{ servicio.codigo }} · Entre Platos y Copas{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" href="{% static 'css/cuenta.css' %}?v=7">
+<link rel="stylesheet" href="{% static 'css/cuenta.css' %}?v=8">
 {% endblock %}
 
 {% block content %}
@@ -56,6 +56,12 @@
             </div>
             <button type="submit" class="btn btn-accent" data-confirmar-titulo="¿Aceptas esta cotización?" data-confirmar="Total referencial: ${{ servicio.total|floatformat:"0g" }}. Revisaremos la disponibilidad y te escribiremos para coordinar el abono y confirmar tu reserva." data-confirmar-ok="Sí, aceptar">Aceptar cotización</button>
           </form>
+          {% elif cambios_pedidos %}
+          <div class="cambios-enviados" role="status">
+            <strong>Pediste cambios el {{ cambios_pedidos.fecha|date:"d/m/Y" }}</strong>
+            <p>{{ cambios_pedidos.observacion|cut:"Pedido del cliente: " }}</p>
+            <p class="cambios-enviados__nota">Estamos preparando una nueva versión. Cuando la recibas podrás aceptarla o pedir otro ajuste.</p>
+          </div>
           {% elif aceptada %}
           <div class="aceptar is-hecha">
             <span class="aceptar__check" aria-hidden="true">✓</span>
@@ -65,6 +71,25 @@
             </div>
           </div>
           {% elif not es_reserva %}<p class="cuenta__nota">Los precios son referenciales hasta que confirmemos tu reserva.</p>{% endif %}
+          {% if puede_pedir_cambios %}
+          <details class="pedir-cambios">
+            <summary class="pedir-cambios__boton">Solicitar cambios</summary>
+            <form method="post">
+              {% csrf_token %}<input type="hidden" name="accion" value="pedir_cambios">
+              <fieldset>
+                <legend>¿Qué te gustaría modificar?</legend>
+                {% for opcion in opciones_cambio %}<label><input type="checkbox" name="cambio" value="{{ opcion }}"> {{ opcion }}</label>{% endfor %}
+              </fieldset>
+              <label for="detalle-cambios">Cuéntanos el detalle</label>
+              <textarea id="detalle-cambios" name="detalle" rows="4" maxlength="600" required placeholder="Por ejemplo: necesito 10 sillas más y cambiar las mesas por redondas."></textarea>
+              {% if aceptada %}<p class="pedir-cambios__nota">Ya habías aceptado: al pedir cambios tendrás que aceptar la nueva versión.</p>{% endif %}
+              <div class="pedir-cambios__acciones">
+                <button type="submit" class="btn btn-accent">Enviar solicitud</button>
+                <span>o conversémoslo por <a href="https://wa.me/56942058820?text=Hola%2C%20quiero%20ajustar%20mi%20cotizaci%C3%B3n%20{{ servicio.codigo }}" target="_blank" rel="noopener">WhatsApp</a></span>
+              </div>
+            </form>
+          </details>
+          {% endif %}
           {% else %}
           <p class="cuenta__nota">Estamos preparando tu propuesta. Te contactaremos con los artículos y el valor.</p>
           {% if categorias %}<p class="cuenta__chips"><em>Pediste</em>{% for c in categorias %}<span>{{ c }}</span>{% endfor %}</p>{% endif %}
@@ -95,7 +120,7 @@
           </form>
         </details>
         {% elif servicio.estado != "Cancelado" and servicio.estado != "Cerrado" and servicio.estado != "Finalizado" %}
-        <p class="cuenta__nota">¿Necesitas cambiar algo? Escríbenos por <a href="https://wa.me/56942058820" target="_blank" rel="noopener">WhatsApp</a> o a <a href="mailto:contacto@entreplatosycopas.cl">contacto@entreplatosycopas.cl</a>.</p>
+        <p class="cuenta__nota">¿Necesitas cambiar algo? Escríbenos por <a href="https://wa.me/56942058820" target="_blank" rel="noopener">WhatsApp</a> o a <a href="mailto:eventos.platosycopas@gmail.com">eventos.platosycopas@gmail.com</a>.</p>
         {% endif %}
       </aside>
     </div>

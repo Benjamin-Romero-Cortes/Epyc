@@ -81,6 +81,13 @@
       <div class="admin-notice is-{% if mensaje.tags == 'error' %}danger{% else %}success{% endif %}" role="status">{{ mensaje }}</div>
       {% endfor %}
 
+      {% if con_cambios and not filtros.cambios %}
+      <a class="admin-notice is-warning aviso-aceptadas" href="?cambios=1">
+        <strong>{{ con_cambios|length }} cotizaci{{ con_cambios|length|pluralize:"ón,ones" }} con cambios solicitados</strong> por el cliente. <span>Ver →</span>
+      </a>
+      {% elif filtros.cambios %}
+      <div class="admin-notice is-warning aviso-aceptadas">Mostrando solo las cotizaciones con cambios solicitados. <a href="{% url 'gestion_cotizaciones' %}">Ver todas</a></div>
+      {% endif %}
       {% if por_confirmar and not filtros.aceptadas %}
       <a class="admin-notice is-success aviso-aceptadas" href="?aceptadas=1">
         <strong>{{ por_confirmar }} cotizaci{{ por_confirmar|pluralize:"ón,ones" }} aceptada{{ por_confirmar|pluralize }} por el cliente</strong> esperando que confirmes la reserva. <span>Ver →</span>
@@ -123,7 +130,7 @@
   <td>{{ servicio.tipo_servicio|default:"Sin tipo de evento" }}<div class="cell-muted">{% if servicio.cantidad_personas %}{{ servicio.cantidad_personas }} invitado{{ servicio.cantidad_personas|pluralize }}{% else %}Invitados sin indicar{% endif %}</div></td>
   <td class="tabla-fina__fecha">{{ servicio.fecha_evento|date:"d/m/Y"|default:"—" }}</td>
   <td class="is-suave-texto">{{ servicio.medio_contacto|default:"Sin preferencia" }}</td>
-  <td>{% if servicio.estado == "Contactado" and servicio.aceptada_cliente %}<span class="status-pill is-success" title="Aceptada el {{ servicio.aceptada_cliente|date:'d/m/Y H:i' }}">Aceptada por cliente</span>{% else %}<span class="status-pill is-{{ servicio.clase_estado }}">{{ servicio.get_estado_display }}</span>{% endif %}</td>
+  <td>{% if servicio.id in con_cambios %}<span class="status-pill is-warning">Pidió cambios</span>{% elif servicio.estado == "Contactado" and servicio.aceptada_cliente %}<span class="status-pill is-success" title="Aceptada el {{ servicio.aceptada_cliente|date:'d/m/Y H:i' }}">Aceptada por cliente</span>{% else %}<span class="status-pill is-{{ servicio.clase_estado }}">{{ servicio.get_estado_display }}</span>{% endif %}</td>
   <td class="tabla-fina__fecha is-suave">{{ servicio.fecha_creacion|date:"d/m/Y" }}<div class="cell-muted">{{ servicio.fecha_creacion|date:"H:i" }}</div></td>
   <td><a class="icon-btn" href="{% url 'gestion_cotizacion' servicio.id %}" title="Ver detalle" aria-label="Ver detalle de la solicitud de {{ servicio.cliente.nombre }}">👁</a></td>
 </tr>

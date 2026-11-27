@@ -552,8 +552,43 @@ ESTADOS_PUBLICOS = {
 }
 
 
+ACCION_PIDE_CAMBIOS = "Cliente solicitó cambios"
+OPCIONES_CAMBIO = [
+    "Cambiar cantidades",
+    "Agregar productos",
+    "Quitar productos",
+    "Algo que no está en el catálogo",
+]
+
+
+def _movimientos_de_cambios():
+    """Hitos que abren (el cliente pide cambios) o cierran (se envía una nueva versión) una solicitud."""
+    return Q(accion=ACCION_PIDE_CAMBIOS) | Q(accion__startswith="Cotización enviada")
+
+
+def solicitud_de_cambios(servicio):
+    """El pedido de cambios que aún no se responde con una nueva cotización, o None."""
+    if servicio.estado != Servicio.Estado.COTIZACION:
+        return None
+    ultimo = servicio.historial.filter(_movimientos_de_cambios()).order_by("-fecha", "-id").first()
+    return ultimo if ultimo and ultimo.accion == ACCION_PIDE_CAMBIOS else None
+
+
+def _ids_con_cambios_pendientes(negocio):
+    filas = (
+        HistorialServicio.objects
+        .filter(_movimientos_de_cambios(), servicio__negocio=negocio, servicio__estado=Servicio.Estado.COTIZACION)
+        .order_by("fecha", "id")
+        .values_list("servicio_id", "accion")
+    )
+    ultimo = dict(filas)
+    return {servicio_id for servicio_id, accion in ultimo.items() if accion == ACCION_PIDE_CAMBIOS}
+
+
 def estado_publico(servicio):
     """Etiqueta y color del estado tal como lo ve el cliente."""
+    if solicitud_de_cambios(servicio):
+        return "Cambios solicitados", "warning"
     if servicio.estado == Servicio.Estado.CONTACTADO and servicio.aceptada_cliente:
         return "Aceptada · por confirmar", "success"
     return ESTADOS_PUBLICOS.get(servicio.estado, (servicio.get_estado_display(), "neutral"))
@@ -792,6 +827,10 @@ def cliente_reserva(request, id):
             messages.success(request, "¡Gracias! Recibimos tu aceptación. Te avisaremos cuando confirmemos la reserva.")
         return redirect("cliente_reserva", id=servicio.id)
 
+    if request.method == "POST" and request.POST.get("accion") == "pedir_cambios":
+        _pedir_cambios(request, servicio)
+        return redirect("cliente_reserva", id=servicio.id)
+
     if request.method == "POST" and request.POST.get("accion") == "cancelar":
         if not puede_cancelar:
             messages.error(request, "Esta reserva ya está confirmada. Para cancelarla, escríbenos por WhatsApp o correo.")
@@ -819,9 +858,62 @@ def cliente_reserva(request, id):
         "despacho": despacho,
         "puede_cancelar": puede_cancelar,
         "puede_aceptar": puede_aceptar,
+        "puede_pedir_cambios": servicio.estado == Servicio.Estado.CONTACTADO and servicio.detalles.exists(),
+        "cambios_pedidos": solicitud_de_cambios(servicio),
+        "opciones_cambio": OPCIONES_CAMBIO,
         "aceptada": servicio.estado == Servicio.Estado.CONTACTADO and servicio.aceptada_cliente,
         "es_reserva": servicio.estado in ESTADOS_RESERVA,
     })
+
+
+def _pedir_cambios(request, servicio):
+    """Registra lo que el cliente quiere modificar y devuelve la cotización a revisión."""
+    detalle = request.POST.get("detalle", "").strip()[:600]
+    opciones = [o for o in request.POST.getlist("cambio") if o in OPCIONES_CAMBIO]
+    if not detalle:
+        messages.error(request, "Cuéntanos qué te gustaría modificar.")
+        return
+
+    with transaction.atomic():
+        actual = Servicio.objects.select_for_update().get(id=servicio.id)
+        if actual.estado != Servicio.Estado.CONTACTADO or not actual.detalles.exists():
+            messages.error(request, "Esta cotización ya no admite cambios desde aquí. Escríbenos por WhatsApp.")
+            return
+        actual.estado = Servicio.Estado.COTIZACION
+        actual.aceptada_cliente = None
+        actual.save(update_fields=["estado", "aceptada_cliente", "fecha_actualizacion"])
+        texto = (f"{', '.join(opciones)}. " if opciones else "") + detalle
+        registrar_historial(actual, ACCION_PIDE_CAMBIOS, None, Servicio.Estado.CONTACTADO,
+                            f"Pedido del cliente: {texto}")
+
+    try:
+        _avisar_cambios(request, actual, texto)
+    except Exception:
+        logger.exception("No se pudo avisar por correo la solicitud de cambios de %s", actual.codigo)
+    messages.success(request, "Recibimos tu solicitud de cambios. Te enviaremos una nueva versión de la cotización.")
+
+
+def _avisar_cambios(request, servicio, texto):
+    """Correo a la empresa: un cliente quiere modificar su cotización."""
+    destino = servicio.negocio.email or settings.EMAIL_HOST_USER
+    if not destino:
+        return
+    cliente = servicio.cliente
+    nombre = f"{cliente.nombre} {cliente.apellido}".strip()
+    enlace = request.build_absolute_uri(reverse("gestion_cotizacion", args=[servicio.id]))
+    contacto = " · ".join(x for x in (cliente.telefono, cliente.email) if x) or "sin datos de contacto"
+    aviso = EmailMultiAlternatives(
+        f"{nombre} pide cambios en la cotización {servicio.codigo}",
+        (
+            f"{nombre} pidió cambios en la cotización {servicio.codigo}.\n\n"
+            f"{texto}\n\n"
+            f"Contacto: {contacto}\n"
+            f"Ajusta los productos y vuelve a enviar la cotización: {enlace}\n"
+        ),
+        settings.DEFAULT_FROM_EMAIL,
+        [destino],
+    )
+    _enviar_en_segundo_plano(aviso, servicio.codigo)
 
 
 def _avisar_aceptacion(request, servicio):
@@ -2194,6 +2286,11 @@ def gestion_cotizaciones(request):
     por_confirmar = Servicio.objects.filter(
         negocio=negocio, estado=Servicio.Estado.CONTACTADO, aceptada_cliente__isnull=False
     )
+    con_cambios = _ids_con_cambios_pendientes(negocio)
+    filtros["cambios"] = request.GET.get("cambios") == "1"
+    if filtros["cambios"]:
+        cotizaciones = cotizaciones.filter(id__in=con_cambios)
+
     filtros["aceptadas"] = request.GET.get("aceptadas") == "1"
     if filtros["aceptadas"]:
         cotizaciones = cotizaciones.filter(estado=Servicio.Estado.CONTACTADO, aceptada_cliente__isnull=False)
@@ -2233,6 +2330,7 @@ def gestion_cotizaciones(request):
             "filtros": filtros,
             "estados": Servicio.Estado.choices,
             "por_confirmar": por_confirmar.count(),
+            "con_cambios": con_cambios,
         },
     )
 
@@ -2719,6 +2817,7 @@ def gestion_cotizacion(request, id):
                 and servicio.fecha_evento is not None
             ),
             "hay_faltantes": hay_faltantes,
+            "cambios_pedidos": solicitud_de_cambios(servicio),
             "faltantes": [d for d in detalles if d.disponibilidad and d.disponibilidad["faltante"]],
             "envio": servicio.historial.filter(accion__startswith="Cotización enviada").select_related("usuario").first(),
             "envio_preferido": _medio_envio_preferido(servicio, detalles),

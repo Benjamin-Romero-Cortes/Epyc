@@ -2222,3 +2222,88 @@ class CorreoSinBloqueoTests(TestCase):
             for hilo in threading.enumerate():
                 if hilo is not threading.current_thread() and hilo.daemon:
                     hilo.join(2)
+
+
+class SolicitudDeCambiosTests(TestCase):
+    """El cliente pide ajustes, el administrador reenvía y recién entonces se acepta."""
+
+    def setUp(self):
+        self.negocio, _, _, self.plato = crear_base()
+        self.negocio.email = "empresa@ejemplo.cl"
+        self.negocio.save()
+        self.servicio = crear_servicio(self.negocio, self.plato, 40, EN_10_DIAS, estado=Servicio.Estado.CONTACTADO)
+        self.cliente = self.servicio.cliente
+        self.sesion(cliente_id=self.cliente.id)
+        Cliente.objects.filter(id=self.cliente.id).update(password="x", email="ana@ejemplo.cl")
+        self.url = reverse("cliente_reserva", args=[self.servicio.id])
+
+    def sesion(self, **datos):
+        sesion = self.client.session
+        sesion.update(datos)
+        sesion.save()
+
+    def pedir(self, detalle="Necesito 10 sillas más", **extra):
+        datos = {"accion": "pedir_cambios", "detalle": detalle, "cambio": ["Cambiar cantidades"]}
+        datos.update(extra)
+        return self.client.post(self.url, datos, follow=True)
+
+    def iniciar_admin(self):
+        admin = Usuario.objects.create(
+            negocio=self.negocio, rol=Rol.objects.create(nombre="Administrador"), nombre="A", apellido="A",
+            email="a@ejemplo.cl", password="x",
+        )
+        self.sesion(usuario_id=admin.id)
+
+    def test_la_pagina_ofrece_aceptar_o_pedir_cambios(self):
+        pagina = self.client.get(self.url)
+        self.assertContains(pagina, "Aceptar cotización")
+        self.assertContains(pagina, "Solicitar cambios")
+
+    def test_pedir_cambios_vuelve_a_revision_y_avisa_a_la_empresa(self):
+        respuesta = self.pedir()
+        self.servicio.refresh_from_db()
+        self.assertEqual(self.servicio.estado, Servicio.Estado.COTIZACION)
+        self.assertContains(respuesta, "Cambios solicitados")
+        self.assertContains(respuesta, "Necesito 10 sillas más")
+        self.assertNotContains(respuesta, "Aceptar cotización")
+        self.assertNotContains(respuesta, "Solicitar cambios</summary>")
+        self.assertEqual(mail.outbox[-1].to, ["empresa@ejemplo.cl"])
+        self.assertIn("Cambiar cantidades. Necesito 10 sillas más", mail.outbox[-1].body)
+
+    def test_sin_detalle_no_cambia_nada(self):
+        respuesta = self.pedir(detalle="   ")
+        self.servicio.refresh_from_db()
+        self.assertEqual(self.servicio.estado, Servicio.Estado.CONTACTADO)
+        self.assertContains(respuesta, "Cuéntanos qué te gustaría modificar")
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_si_ya_habia_aceptado_la_aceptacion_se_anula(self):
+        Servicio.objects.filter(id=self.servicio.id).update(aceptada_cliente=timezone.now())
+        self.pedir()
+        self.servicio.refresh_from_db()
+        self.assertIsNone(self.servicio.aceptada_cliente)
+
+    def test_una_reserva_confirmada_no_admite_cambios(self):
+        Servicio.objects.filter(id=self.servicio.id).update(estado=Servicio.Estado.CONFIRMADO)
+        self.pedir()
+        self.servicio.refresh_from_db()
+        self.assertEqual(self.servicio.estado, Servicio.Estado.CONFIRMADO)
+
+    def test_otro_cliente_no_puede_pedir_cambios(self):
+        otro = Cliente.objects.create(negocio=self.negocio, nombre="Otro", rut="999999999", password="x")
+        self.sesion(cliente_id=otro.id)
+        self.assertEqual(self.client.post(self.url, {"accion": "pedir_cambios", "detalle": "x"}).status_code, 404)
+
+    def test_el_panel_lo_destaca_y_se_cierra_al_reenviar(self):
+        self.pedir()
+        self.iniciar_admin()
+        listado = self.client.get(reverse("gestion_cotizaciones"))
+        self.assertContains(listado, "Pidió cambios")
+        self.assertContains(listado, "1 cotización con cambios solicitados")
+        url = reverse("gestion_cotizacion", args=[self.servicio.id])
+        self.assertContains(self.client.get(url), "El cliente pidió cambios")
+        self.client.post(url, {"accion": "marcar_enviada", "medio": "WhatsApp"})
+        self.assertNotContains(self.client.get(url), "El cliente pidió cambios")
+        self.assertNotContains(self.client.get(reverse("gestion_cotizaciones")), "Pidió cambios")
+        pagina = self.client.get(self.url)
+        self.assertContains(pagina, "Aceptar cotización")
