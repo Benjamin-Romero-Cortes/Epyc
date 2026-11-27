@@ -375,7 +375,7 @@
             <tr data-producto data-nombre="{{ a.nombre }}" data-codigo="{{ a.codigo }}" data-disponible="{{ a.disponible_fecha }}" data-precio="{{ a.precio_arriendo|floatformat:0 }}">
               <td>
                 <div class="catalogo__prod">
-                  {% if a.imagen %}<img src="{{ a.imagen }}" alt="" class="row-thumb">{% endif %}
+                  {% if a.imagen %}<img src="{{ a.imagen_visible }}" alt="" class="row-thumb" loading="lazy" width="40" height="40">{% endif %}
                   <div><strong>{{ a.nombre }}</strong><div class="cell-muted">{{ a.codigo }}{% if a.en_cotizacion %} · <span class="catalogo__ya">ya tiene {{ a.en_cotizacion }}</span>{% endif %}</div></div>
                 </div>
               </td>

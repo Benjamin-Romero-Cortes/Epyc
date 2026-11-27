@@ -266,7 +266,15 @@ class Articulo(models.Model):
     @property
     def imagen_visible(self):
         """Foto del producto o, si no tiene, una imagen predeterminada para que nunca se vea rota."""
-        return self.imagen or static("images/sin-imagen.svg")
+        if not self.imagen:
+            return static("images/sin-imagen.svg")
+        if self.imagen.startswith("/static/"):
+            # La URL con huella permite que el navegador guarde la foto y no la vuelva a descargar.
+            try:
+                return static(self.imagen.removeprefix("/static/"))
+            except ValueError:
+                return self.imagen
+        return self.imagen
 
     def __str__(self):
         return f"{self.codigo} - {self.nombre}"

@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta
 from functools import wraps
 import json
+import copy
 import logging
 import threading
 import re
@@ -40,6 +41,7 @@ from Inventario.disponibilidad import (
     disponibilidad_servicio,
     periodo_servicio,
     calcular_disponibilidad,
+    cantidades_comprometidas,
 )
 from Inventario.validaciones import (
     correo_valido,
@@ -2514,22 +2516,32 @@ def _cambiar_articulo(request, servicio):
 def _agregar_reemplazos(servicio, detalles):
     """A cada producto sin stock suficiente le anota las alternativas de su categoría, con lo disponible."""
     inicio, fin = periodo_servicio(servicio)
+    faltantes = []
     for detalle in detalles:
         detalle.reemplazos = []
-        disponibilidad = detalle.disponibilidad
-        if not disponibilidad or not disponibilidad["faltante"] or not inicio:
-            continue
-        en_cotizacion = {d.articulo_id: d.cantidad for d in detalles}
-        candidatos = list(Articulo.objects.filter(
-            negocio=servicio.negocio, activo=True, categoria_id=detalle.articulo.categoria_id,
-        ).exclude(id=detalle.articulo_id).order_by("nombre"))
+        if inicio and detalle.disponibilidad and detalle.disponibilidad["faltante"]:
+            faltantes.append(detalle)
+    if not faltantes:
+        return
+
+    articulos = list(Articulo.objects.filter(
+        negocio=servicio.negocio, activo=True,
+        categoria_id__in={d.articulo.categoria_id for d in faltantes},
+    ).order_by("nombre"))
+    comprometidos = cantidades_comprometidas([a.id for a in articulos], inicio, fin, excluir_servicio=servicio)
+    en_cotizacion = {d.articulo_id: d.cantidad for d in detalles}
+
+    for detalle in faltantes:
+        candidatos = [a for a in articulos
+                      if a.categoria_id == detalle.articulo.categoria_id and a.id != detalle.articulo_id]
         # Dentro de la categoría se prefieren los del mismo tipo (una mesa por otra mesa, no por una silla).
         tipo = detalle.articulo.codigo.split("-")[0] + "-"
         mismo_tipo = [a for a in candidatos if a.codigo.startswith(tipo)]
-        for articulo in mismo_tipo or candidatos:
-            disponible = calcular_disponibilidad(articulo, inicio, fin, excluir_servicio=servicio)["disponible"]
+        for original in mismo_tipo or candidatos:
+            disponible = max(0, original.stock_trabajable - comprometidos.get(original.id, 0))
             if disponible <= 0:
                 continue
+            articulo = copy.copy(original)
             articulo.disponible_fecha = disponible
             articulo.alcanza = disponible >= detalle.cantidad + en_cotizacion.get(articulo.id, 0)
             detalle.reemplazos.append(articulo)
@@ -2736,13 +2748,13 @@ def _catalogo_cotizacion(servicio, detalles):
         .select_related("categoria")
         .order_by("nombre")
     )
+    articulos = list(articulos)
+    comprometidos = (
+        cantidades_comprometidas([a.id for a in articulos], inicio, fin, excluir_servicio=servicio)
+        if inicio else {}
+    )
     for articulo in articulos:
-        if inicio:
-            articulo.disponible_fecha = calcular_disponibilidad(
-                articulo, inicio, fin, excluir_servicio=servicio
-            )["disponible"]
-        else:
-            articulo.disponible_fecha = articulo.stock_trabajable
+        articulo.disponible_fecha = max(0, articulo.stock_trabajable - comprometidos.get(articulo.id, 0))
         if articulo.disponible_fecha <= 0:
             continue
         articulo.en_cotizacion = en_cotizacion.get(articulo.id, 0)

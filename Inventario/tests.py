@@ -2066,7 +2066,7 @@ class GestionCategoriasTests(TestCase):
         self.plato.save()
         catalogo = self.client.get(reverse("catalogo"))
         self.assertContains(catalogo, "sin-imagen")
-        self.assertContains(catalogo, "/static/images/loza1.jpg")
+        self.assertContains(catalogo, "/static/images/loza1.")
         self.assertNotContains(catalogo, 'src=""')
         ficha = self.client.get(reverse("producto", args=[sin_foto.id]))
         self.assertContains(ficha, "sin-imagen")

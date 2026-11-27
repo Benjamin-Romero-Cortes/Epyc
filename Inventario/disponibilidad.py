@@ -134,11 +134,14 @@ def periodo_servicio(servicio):
     return inicio, fin
 
 
-def cantidad_comprometida(articulo, fecha_inicio, fecha_fin, excluir_servicio=None):
-    """Unidades del artículo retenidas por servicios activos cuyo periodo se cruza con el solicitado."""
+def cantidades_comprometidas(articulo_ids, fecha_inicio, fecha_fin, excluir_servicio=None):
+    """
+    Por artículo, las unidades retenidas por servicios activos cuyo periodo se cruza con el solicitado.
+    Resuelve todos los artículos de una vez, sin una consulta por cada uno.
+    """
     detalles = (
         DetalleServicio.objects
-        .filter(articulo=articulo, servicio__estado__in=ESTADOS_QUE_BLOQUEAN)
+        .filter(articulo_id__in=list(articulo_ids), servicio__estado__in=ESTADOS_QUE_BLOQUEAN)
         .annotate(
             ini=Coalesce("servicio__fecha_inicio", "servicio__fecha_evento"),
             fin=Coalesce("servicio__fecha_termino", "servicio__fecha_evento", "servicio__fecha_inicio"),
@@ -148,12 +151,20 @@ def cantidad_comprometida(articulo, fecha_inicio, fecha_fin, excluir_servicio=No
     )
     if excluir_servicio is not None:
         detalles = detalles.exclude(servicio=excluir_servicio)
-    return comprometido_por_articulo(detalles).get(articulo.id, 0)
+    return comprometido_por_articulo(detalles)
 
 
-def calcular_disponibilidad(articulo, fecha_inicio, fecha_fin, excluir_servicio=None, solicitado=0):
+def cantidad_comprometida(articulo, fecha_inicio, fecha_fin, excluir_servicio=None):
+    """Unidades de un artículo retenidas en el periodo."""
+    return cantidades_comprometidas([articulo.id], fecha_inicio, fecha_fin, excluir_servicio).get(articulo.id, 0)
+
+
+def calcular_disponibilidad(articulo, fecha_inicio, fecha_fin, excluir_servicio=None, solicitado=0,
+                            comprometido=None):
+    """`comprometido` permite entregar el dato ya calculado cuando se revisan muchos artículos."""
     solicitado = solicitado or 0
-    comprometido = cantidad_comprometida(articulo, fecha_inicio, fecha_fin, excluir_servicio)
+    if comprometido is None:
+        comprometido = cantidad_comprometida(articulo, fecha_inicio, fecha_fin, excluir_servicio)
     disponible = max(0, articulo.stock_trabajable - comprometido)
     return {
         "articulo_id": articulo.id,
@@ -184,8 +195,9 @@ def disponibilidad_servicio(servicio):
              "disponible": None, "faltante": 0, "stock_trabajable": a.stock_trabajable, "comprometido": 0}
             for a in articulos
         ]
+    comprometidos = cantidades_comprometidas(cantidades, inicio, fin, excluir_servicio=servicio)
     return [
-        calcular_disponibilidad(a, inicio, fin, excluir_servicio=servicio, solicitado=cantidades[a.id])
+        calcular_disponibilidad(a, inicio, fin, solicitado=cantidades[a.id], comprometido=comprometidos.get(a.id, 0))
         for a in articulos
     ]
 
